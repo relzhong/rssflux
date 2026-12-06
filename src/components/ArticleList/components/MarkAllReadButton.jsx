@@ -4,7 +4,7 @@ import { handleMarkAllRead } from "@/handlers/articleHandlers";
 import { CircleCheck } from "lucide-react";
 import { isSyncing } from "@/stores/syncStore.js";
 import { useStore } from "@nanostores/react";
-import { filter } from "@/stores/articlesStore.js";
+import { filter, markingAllAsRead } from "@/stores/articlesStore.js";
 import { useTranslation } from "react-i18next";
 
 export default function MarkAllReadButton() {
@@ -12,6 +12,7 @@ export default function MarkAllReadButton() {
   const { feedId, categoryId } = useParams();
   const $isSyncing = useStore(isSyncing);
   const $filter = useStore(filter);
+  const isPending = useStore(markingAllAsRead) || $isSyncing;
   return (
     <Dropdown>
       <Button
@@ -19,10 +20,10 @@ export default function MarkAllReadButton() {
         radius="full"
         variant="ghost"
         isIconOnly
-        isDisabled={$filter === "starred"}
-        isPending={$isSyncing}
+        isDisabled={$filter === "starred" || isPending}
+        isPending={isPending}
       >
-        {$isSyncing ? (
+        {isPending ? (
           <Spinner color="current" size="sm" />
         ) : (
           <CircleCheck className="size-4 text-muted" />
@@ -31,7 +32,7 @@ export default function MarkAllReadButton() {
 
       <Dropdown.Popover>
         <Dropdown.Menu
-          aria-label="markAllAsRead"
+          aria-label={t("articleList.markAllRead")}
           onAction={(key) => {
             if (key !== "markAsRead") return;
             if (feedId) {

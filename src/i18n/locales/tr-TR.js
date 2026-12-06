@@ -120,6 +120,7 @@ export default {
   articleList: {
     emptyPlaceholder: "Hiçbir makale seçilmedi",
     markAllRead: "Hepsini okundu olarak işaretle",
+    markAllReadFailed: "Bazı makaleler okundu olarak işaretlenemedi.",
     starred: "Yıldızlı",
     starredItems: "Yıldızlı",
     noStarred: "Yıldızlı öğe yok",

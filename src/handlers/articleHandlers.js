@@ -8,6 +8,8 @@ import {
   loadingOriginContent,
 } from "../stores/articlesStore.js";
 import minifluxAPI from "@/api/miniflux";
+import i18next from "i18next";
+import { toast } from "sonner";
 
 // 处理文章状态更新
 export const handleMarkStatus = async (article) => {
@@ -30,18 +32,10 @@ export const handleToggleStar = async (article) => {
 // 处理标记所有文章为已读
 export const handleMarkAllRead = async (type, id) => {
   try {
-    switch (type) {
-      case "feed":
-        await markAllAsRead("feed", id);
-        break;
-      case "category":
-        await markAllAsRead("category", id);
-        break;
-      default:
-        await markAllAsRead();
-    }
+    await markAllAsRead(type, id);
   } catch (err) {
     console.error("标记已读失败:", err);
+    toast.error(i18next.t("articleList.markAllReadFailed"));
   }
 };
 

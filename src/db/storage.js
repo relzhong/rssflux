@@ -12,6 +12,12 @@ db.version(11).stores({
   feedIcons: "feedId",
 });
 
+db.version(12).stores({
+  articles:
+    "id, feedId, status, starred, created_at, published_at, [status+feedId], [starred+feedId]",
+  syncMetadata: "",
+});
+
 db.open().catch((err) => {
   console.error("打开数据库失败:", err);
   // 如果是版本升级错误，尝试删除数据库并重新创建
@@ -89,6 +95,50 @@ async function addArticles(articles) {
   return db.articles.bulkPut(articles);
 }
 
+function getHistorySyncProgress() {
+  return db.syncMetadata.get("history");
+}
+
+function saveHistorySyncProgress(progress) {
+  return db.syncMetadata.put(progress, "history");
+}
+
+async function saveHistoryPage(articles, progress) {
+  await db.transaction("rw", db.articles, db.syncMetadata, async () => {
+    await addArticles(articles);
+    await saveHistorySyncProgress(progress);
+  });
+}
+
+async function applyArticleChanges(articles) {
+  const updated = articles.filter((article) => article.status !== "removed");
+  const removedIds = articles
+    .filter((article) => article.status === "removed")
+    .map((article) => article.id);
+
+  await db.transaction("rw", db.articles, async () => {
+    if (updated.length) await addArticles(updated);
+    if (removedIds.length) await db.articles.bulkDelete(removedIds);
+  });
+}
+
+async function markUnreadArticlesAsRead(feedIds, publishedBefore) {
+  const changedIds = new Set();
+  await db.articles
+    .where(["status", "feedId"])
+    .anyOf(feedIds.map((id) => ["unread", id]))
+    .and(
+      (article) =>
+        publishedBefore === undefined ||
+        Date.parse(article.published_at) < publishedBefore,
+    )
+    .modify((article) => {
+      article.status = "read";
+      changedIds.add(article.id);
+    });
+  return changedIds;
+}
+
 // 删除指定源的全部文章
 async function deleteArticlesByFeedId(feedId) {
   return db.articles.where("feedId").equals(feedId).delete();
@@ -109,30 +159,26 @@ async function getStarredCount(feedId) {
 
 // 获取文章总数
 async function getArticlesCount(feedIds, filter = "all") {
-  let query;
-
-  switch (filter) {
-    case "unread":
-      query = db.articles
-        .where("feedId")
-        .anyOf(feedIds)
-        .and((article) => article.status === "unread");
-      break;
-    case "starred":
-      query = db.articles
-        .where("feedId")
-        .anyOf(feedIds)
-        .and((article) => article.starred === 1);
-      break;
-    default:
-      query = db.articles
-        .where("feedId")
-        .anyOf(feedIds)
-        .and((article) => article.status !== "removed");
-      break;
+  if (filter === "unread") {
+    return db.articles
+      .where(["status", "feedId"])
+      .anyOf(feedIds.map((id) => ["unread", id]))
+      .count();
   }
-
-  return query.count();
+  if (filter === "starred") {
+    return db.articles
+      .where(["starred", "feedId"])
+      .anyOf(feedIds.map((id) => [1, id]))
+      .count();
+  }
+  const [total, removed] = await Promise.all([
+    db.articles.where("feedId").anyOf(feedIds).count(),
+    db.articles
+      .where(["status", "feedId"])
+      .anyOf(feedIds.map((id) => ["removed", id]))
+      .count(),
+  ]);
+  return total - removed;
 }
 
 // 分页获取文章
@@ -146,37 +192,22 @@ async function getArticlesByPage(
 ) {
   const offset = (page - 1) * pageSize;
 
-  // 创建基础查询
-  let collection;
+  if (feedIds.length === 0) return [];
 
-  // 先应用过滤条件
-  switch (filter) {
-    case "unread":
-      collection = db.articles
-        .where("status")
-        .equals("unread")
-        .and((article) => feedIds.includes(article.feedId));
-      break;
-    case "starred":
-      collection = db.articles
-        .where("starred")
-        .equals(1)
-        .and((article) => feedIds.includes(article.feedId));
-      break;
-    default:
-      collection = db.articles
-        .where("feedId")
-        .anyOf(feedIds)
-        .and((article) => article.status !== "removed");
-  }
+  const targetFeedIds = new Set(feedIds);
+  const orderedArticles = db.articles.orderBy(sortField);
+  if (sortDirection === "desc") orderedArticles.reverse();
 
-  // 在过滤后的结果上进行排序
-  collection = collection.sortBy(sortField);
-
-  // 如果需要倒序，则反转结果
-  return sortDirection === "desc"
-    ? (await collection).reverse().slice(offset, offset + pageSize)
-    : (await collection).slice(offset, offset + pageSize);
+  return orderedArticles
+    .filter((article) => {
+      if (!targetFeedIds.has(article.feedId)) return false;
+      if (filter === "unread") return article.status === "unread";
+      if (filter === "starred") return article.starred === 1;
+      return article.status !== "removed";
+    })
+    .offset(offset)
+    .limit(pageSize)
+    .toArray();
 }
 
 // 获取文章详情
@@ -196,7 +227,11 @@ async function getArticleById(id) {
   };
 }
 
-async function searchArticles(keyword, showHiddenFeeds = false, sortField = "published_at") {
+async function searchArticles(
+  keyword,
+  showHiddenFeeds = false,
+  sortField = "published_at",
+) {
   try {
     // 获取可见的订阅源ID
     const feeds = await db.feeds.toArray();
@@ -248,6 +283,11 @@ export {
   setLastSyncTime,
   getLastSyncTime,
   addArticles,
+  getHistorySyncProgress,
+  saveHistorySyncProgress,
+  saveHistoryPage,
+  applyArticleChanges,
+  markUnreadArticlesAsRead,
   deleteArticlesByFeedId,
   getUnreadCount,
   getStarredCount,

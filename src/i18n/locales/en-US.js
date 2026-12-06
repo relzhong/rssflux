@@ -120,6 +120,7 @@ export default {
   articleList: {
     emptyPlaceholder: "No articles selected",
     markAllRead: "Mark all as read",
+    markAllReadFailed: "Some articles could not be marked as read.",
     starred: "Starred",
     starredItems: "Starred",
     noStarred: "No starred items",

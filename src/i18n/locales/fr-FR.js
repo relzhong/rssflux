@@ -121,6 +121,7 @@ export default {
   articleList: {
     emptyPlaceholder: "Aucun article sélectionné",
     markAllRead: "Tout marquer comme lu",
+    markAllReadFailed: "Certains articles n’ont pas pu être marqués comme lus.",
     starred: "Favoris",
     starredItems: "Favoris",
     noStarred: "Aucun article favori",

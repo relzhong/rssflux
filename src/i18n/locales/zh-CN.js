@@ -119,6 +119,7 @@ export default {
   articleList: {
     emptyPlaceholder: "请选择文章",
     markAllRead: "全部标记为已读",
+    markAllReadFailed: "部分文章未能标记为已读。",
     starred: "收藏",
     starredItems: "篇收藏",
     noStarred: "无收藏",

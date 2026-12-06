@@ -2,7 +2,10 @@ import { atom } from "nanostores";
 import minifluxAPI from "../api/miniflux";
 import {
   getFeeds,
-  addArticles,
+  applyArticleChanges,
+  getHistorySyncProgress,
+  saveHistorySyncProgress,
+  saveHistoryPage,
   deleteArticlesByFeedId,
   getLastSyncTime,
   setLastSyncTime,
@@ -12,6 +15,7 @@ import {
   deleteAllCategory,
 } from "../db/storage";
 import { settingsState } from "./settingsStore";
+import { withArticleCacheLock } from "../db/articleCacheLock";
 
 // 在线状态
 export const isOnline = atom(navigator.onLine);
@@ -24,10 +28,8 @@ export const error = atom(null);
 // 全局定时器变量
 let syncInterval = null;
 
-const SYNC_CONFIG = {
-  BATCH_SIZE: 1000,
-  HISTORY_WINDOW: 24, // 历史同步窗口（小时）
-};
+const ENTRY_PAGE_SIZE = 200;
+const SYNC_OVERLAP_SECONDS = 2;
 
 // 监听在线状态
 if (typeof window !== "undefined") {
@@ -107,63 +109,68 @@ const mapEntryToArticle = (entry) => ({
   enclosures: entry.enclosures || [],
 });
 
-// 同步文章
-async function syncEntries() {
-  try {
-    const lastSyncTime = getLastSyncTime();
-    const oneDayAgo = new Date(lastSyncTime);
-    oneDayAgo.setHours(oneDayAgo.getHours() - SYNC_CONFIG.HISTORY_WINDOW);
+// Use an entry ID cursor so inserts and status changes cannot shift later pages.
+async function pullEntries(params, history) {
+  let beforeId = history?.beforeId;
+  while (true) {
+    const { entries } = await minifluxAPI.getEntriesPage({
+      limit: ENTRY_PAGE_SIZE,
+      ...params,
+      ...(beforeId === undefined ? {} : { before_entry_id: beforeId }),
+    });
+    if (entries.length === 0) return;
 
-    if (!lastSyncTime) {
-      await handleInitialSync();
-    } else {
-      await handleIncrementalSync(oneDayAgo);
+    const nextId = Math.min(...entries.map(({ id }) => id));
+    if (
+      !Number.isSafeInteger(nextId) ||
+      nextId <= 0 ||
+      (beforeId !== undefined && nextId >= beforeId)
+    ) {
+      throw new Error("Miniflux entry cursor did not advance");
     }
-  } catch (error) {
-    console.error("同步文章失败:", error);
+
+    const articles = entries.map(mapEntryToArticle);
+    if (history) {
+      await saveHistoryPage(articles, { ...history, beforeId: nextId });
+      history.beforeId = nextId;
+    } else {
+      await applyArticleChanges(articles);
+    }
+    beforeId = nextId;
   }
 }
 
-// 文章全量同步
-async function handleInitialSync() {
-  let offset = 0;
-  const { total } = await minifluxAPI.getUnreadEntriesByPage(0, 1);
-
-  while (offset < total) {
-    const { entries } = await minifluxAPI.getUnreadEntriesByPage(
-      offset,
-      SYNC_CONFIG.BATCH_SIZE,
-    );
-    await addArticles(entries.map(mapEntryToArticle));
-    offset += SYNC_CONFIG.BATCH_SIZE;
-  }
-
-  const starredEntries = await minifluxAPI.getAllStarredEntries();
-  await addArticles(starredEntries.map(mapEntryToArticle));
+function getChangedAfter(time) {
+  return Math.floor(new Date(time).getTime() / 1000) - SYNC_OVERLAP_SECONDS;
 }
 
-// 文章增量同步
-async function handleIncrementalSync(since) {
-  const [changedEntries, newEntries] = await Promise.all([
-    minifluxAPI.getChangedEntries(since),
-    minifluxAPI.getNewEntries(since),
-  ]);
+async function syncEntries(startedAt) {
+  const lastSyncTime = getLastSyncTime();
+  const progress = await getHistorySyncProgress();
 
-  const map = new Map();
-  for (const entry of changedEntries) {
-    map.set(entry.id, entry);
+  if (progress?.complete) {
+    await pullEntries({
+      changed_after: getChangedAfter(lastSyncTime || progress.startedAt),
+    });
+    return;
   }
 
-  for (const entry of newEntries) {
-    map.set(entry.id, entry);
+  // Existing caches contain unread and starred entries. Fill in retained read history.
+  const history = progress ?? {
+    startedAt: (lastSyncTime || startedAt).toISOString(),
+  };
+  if (!progress) await saveHistorySyncProgress(history);
+  if (!history.replayingChanges) {
+    await pullEntries({ status: ["read", "unread"] }, history);
+    history.replayingChanges = true;
+    await saveHistorySyncProgress(history);
   }
 
-  // 提取去重后的值
-  const uniqueEntries = Array.from(map.values());
-
-  if (uniqueEntries.length > 0) {
-    await addArticles(uniqueEntries.map(mapEntryToArticle));
-  }
+  await pullEntries({ changed_after: getChangedAfter(history.startedAt) });
+  await saveHistorySyncProgress({
+    complete: true,
+    startedAt: history.startedAt,
+  });
 }
 
 // 执行完整同步
@@ -177,14 +184,14 @@ export async function sync() {
   console.log("执行同步");
 
   try {
-    // 同步订阅源并保存到数据库
-    await syncFeeds();
-    // 同步文章并保存到数据库
-    await syncEntries();
-    // 设置最后同步时间
-    const now = new Date();
-    setLastSyncTime(now);
-    lastSync.set(now);
+    await withArticleCacheLock(async () => {
+      if (!isOnline.get()) return;
+      const startedAt = new Date();
+      await syncFeeds();
+      await syncEntries(startedAt);
+      setLastSyncTime(startedAt);
+      lastSync.set(startedAt);
+    });
   } catch (err) {
     error.set(err);
   } finally {

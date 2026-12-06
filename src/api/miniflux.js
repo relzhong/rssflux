@@ -78,82 +78,36 @@ export const updateEntryStarred = async (entry) => {
   }
 };
 
-// 获取变更文章
-export const getChangedEntries = async (lastSyncTime) => {
-  try {
-    const timestamp = Math.floor(new Date(lastSyncTime).getTime() / 1000);
-    const response = await apiClient.get("/v1/entries", {
-      params: {
-        changed_after: timestamp,
-        direction: "desc",
-        limit: 0,
-      },
+export async function getEntriesPage(params) {
+  const { data } = await apiClient.get("/v1/entries", {
+    params: { order: "id", direction: "desc", ...params },
+    paramsSerializer: { indexes: null },
+  });
+  return data;
+}
+
+export async function markFeedsAsRead(feedIds) {
+  const succeededFeedIds = [];
+  const failures = [];
+  const batchSize = 10;
+
+  for (let offset = 0; offset < feedIds.length; offset += batchSize) {
+    const batch = feedIds.slice(offset, offset + batchSize);
+    const results = await Promise.allSettled(
+      batch.map((id) => apiClient.put(`/v1/feeds/${id}/mark-all-as-read`)),
+    );
+
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") {
+        succeededFeedIds.push(batch[index]);
+      } else {
+        failures.push(result.reason);
+      }
     });
-    return response.data.entries;
-  } catch (error) {
-    console.error("获取变更文章失败:", error);
-    throw error;
   }
-};
 
-// 获取新文章
-export const getNewEntries = async (lastSyncTime) => {
-  try {
-    const timestamp = Math.floor(new Date(lastSyncTime).getTime() / 1000);
-    const response = await apiClient.get("/v1/entries", {
-      params: {
-        after: timestamp,
-        direction: "desc",
-        limit: 0,
-      },
-    });
-    return response.data.entries;
-  } catch (error) {
-    console.error("获取新文章失败:", error);
-    throw error;
-  }
-};
-
-// 标记全部已读
-export const markAllAsRead = async (type, id = null) => {
-  try {
-    let endpoint = "/v1/entries";
-
-    // 如果是用户级别的标记已读，先获取用户信息
-    if (type === "all") {
-      const response = await apiClient.get("/v1/me");
-      const userId = response.data.id;
-      endpoint = `/v1/users/${userId}/mark-all-as-read`;
-    } else if (type === "feed" && id) {
-      endpoint = `/v1/feeds/${id}/mark-all-as-read`;
-    } else if (type === "category" && id) {
-      endpoint = `/v1/categories/${id}/mark-all-as-read`;
-    }
-
-    await apiClient.put(endpoint);
-  } catch (error) {
-    console.error("标记全部已读失败:", error);
-    throw error;
-  }
-};
-
-// 获取所有星标文章
-export const getAllStarredEntries = async () => {
-  try {
-    const response = await apiClient.get("/v1/entries", {
-      params: {
-        starred: true,
-        status: "read",
-        direction: "desc",
-        limit: 0, // 不限制数量
-      },
-    });
-    return response.data.entries;
-  } catch (error) {
-    console.error("获取星标文章失败:", error);
-    throw error;
-  }
-};
+  return { succeededFeedIds, failures };
+}
 
 // 获取文章原始内容
 export const fetchEntryContent = async (entryId) => {
@@ -269,24 +223,6 @@ export const importOPML = async (file) => {
   }
 };
 
-// 分页获取未读文章
-export const getUnreadEntriesByPage = async (offset = 0, limit = 100) => {
-  try {
-    const response = await apiClient.get("/v1/entries", {
-      params: {
-        status: "unread",
-        direction: "desc",
-        offset,
-        limit,
-      },
-    });
-    return response.data;
-  } catch (error) {
-    console.error("获取未读文章失败:", error);
-    throw error;
-  }
-};
-
 // 刷新订阅源
 export const refreshFeed = async (feedId) => {
   try {
@@ -360,10 +296,8 @@ const minifluxApi = {
   getFeedEntries,
   updateEntryStatus,
   updateEntryStarred,
-  getChangedEntries,
-  getNewEntries,
-  markAllAsRead,
-  getAllStarredEntries,
+  getEntriesPage,
+  markFeedsAsRead,
   fetchEntryContent,
   deleteFeed,
   updateFeed,
@@ -373,7 +307,6 @@ const minifluxApi = {
   updateCategory,
   getCategories,
   importOPML,
-  getUnreadEntriesByPage,
   refreshFeed,
   refreshAllFeeds,
   checkIntegrations,

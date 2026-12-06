@@ -6,6 +6,7 @@ import {
   hasMore,
   currentPage,
   loadingMore,
+  markingAllAsRead,
   loading,
 } from "@/stores/articlesStore.js";
 import { useStore } from "@nanostores/react";
@@ -37,6 +38,7 @@ export default function ArticleListContent({
   const { feedId, categoryId, articleId } = useParams();
   const $filter = useStore(filter);
   const $isSyncing = useStore(isSyncing);
+  const isBulkMarkPending = useStore(markingAllAsRead) || $isSyncing;
   const { isMedium } = useIsMobile();
   const index = articles.findIndex(
     (article) => article.id === parseInt(articleId),
@@ -57,7 +59,7 @@ export default function ArticleListContent({
         behavior: "smooth",
       });
     }
-  }, [isMedium, index]);
+  }, [isMedium, index, virtuosoRef]);
 
   const handleEndReached = async () => {
     if (!$hasMore || $loadingMore) return;
@@ -100,7 +102,7 @@ export default function ArticleListContent({
               feedId,
               categoryId,
               $filter,
-              $isSyncing,
+              isBulkMarkPending,
               handleMarkAllRead,
             }}
             totalCount={articles.length}
@@ -112,7 +114,7 @@ export default function ArticleListContent({
                   feedId,
                   categoryId,
                   $filter,
-                  $isSyncing,
+                  isBulkMarkPending,
                   handleMarkAllRead,
                 },
               }) => (
@@ -121,7 +123,7 @@ export default function ArticleListContent({
                     size="sm"
                     variant="tertiary"
                     className="text-muted"
-                    isDisabled={$filter === "starred"}
+                    isDisabled={$filter === "starred" || isBulkMarkPending}
                     fullWidth
                     onPress={() => {
                       if (feedId) {
@@ -133,7 +135,7 @@ export default function ArticleListContent({
                       }
                     }}
                   >
-                    {$isSyncing || $loadingMore ? (
+                    {isBulkMarkPending || $loadingMore ? (
                       <Loader2 className="size-4 animate-spin" />
                     ) : (
                       <CheckCheck className="size-4" />
